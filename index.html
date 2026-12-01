@@ -129,7 +129,7 @@
       <span class="deep">Deep</span>
       <span class="gorillupo">Gorillupo</span>
     </div>
-    <div class="intro-version">v1.2</div>
+    <div class="intro-version">v1.3</div>
     <img class="intro-logo" id="gorillaLogo" alt="Deep Gorillupo">
     <div class="mode-buttons">
       <button class="mode-btn" id="modeBtn1p">1P vs IA</button>
@@ -193,6 +193,10 @@ const GROUND_Y = HEIGHT - 5;
 const WIN_SCORE = 5;
 const EXPLOSION_R = 34;
 const MOON_X = WIDTH - 130, MOON_Y = 90, MOON_R = 35;
+
+const PLAYER_JUMP_CHANCE = 0.25;
+const PLAYER_JUMP_DURATION = 0.9;
+const PLAYER_JUMP_GRAVITY = 1300;
 
 let state;
 let stars = [];
@@ -318,7 +322,7 @@ function isSolidAt(x, y) {
 }
 
 function checkFallingSupport(g) {
-  if (!g.alive || g.falling || g.settling || g.repositioning || g.dying || g.celebrating) return;
+  if (!g.alive || g.falling || g.settling || g.repositioning || g.jumping || g.dying || g.celebrating) return;
   if (!isSolidAt(g.x, g.y + 2)) startFalling(g);
 }
 
@@ -382,6 +386,108 @@ function updateGorillaSettling(g, dt) {
   if (progress >= 1) {
     g.settling = false;
     g.fallRotation = 0;
+  }
+}
+
+// ============ SALTO RANDOM DEL GIOCATORE ============
+function findJumpTargetForPlayer() {
+  const player = state.gorillas[0];
+  const opponent = state.gorillas[1];
+  const candidates = [];
+
+  for (let i = 0; i < state.buildings.length; i++) {
+    const b = state.buildings[i];
+    const bx = b.x + b.w / 2;
+    const dist = Math.abs(bx - player.x);
+
+    if (dist < 50) continue;                          // troppo vicino
+    if (dist > 400) continue;                         // troppo lontano
+    if (Math.abs(bx - opponent.x) < 100) continue;    // non atterrare sull'avversario
+
+    const topY = GROUND_Y - b.h;
+    if (!isSolidAt(bx, topY + 2)) continue;           // cima non solida (buco)
+
+    candidates.push({ b, bx, topY, dist });
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.dist - b.dist);
+  return candidates[0];
+}
+
+function triggerPlayerJump() {
+  const player = state.gorillas[0];
+  const target = findJumpTargetForPlayer();
+
+  if (!target) {
+    player.jumpAvailable = false;
+    return;
+  }
+
+  player.jumpAvailable = false;
+  player.jumping = true;
+  player.jumpStartX = player.x;
+  player.jumpStartY = player.y;
+  player.jumpTargetX = target.bx;
+  player.jumpTargetY = target.topY;
+  player.jumpDuration = PLAYER_JUMP_DURATION;
+  player.jumpTimer = 0;
+  player.jumpVx = (player.jumpTargetX - player.jumpStartX) / player.jumpDuration;
+  player.jumpVy = (player.jumpTargetY - player.jumpStartY) / player.jumpDuration
+                  - 0.5 * PLAYER_JUMP_GRAVITY * player.jumpDuration;
+  player.jumpRotation = 0;
+
+  state.gameState = 'playerJumping';
+  state.jumpMessage = { text: 'SALTO RANDOM!', timer: 2.0, maxTime: 2.0 };
+  updateUI();
+}
+
+function updatePlayerJump(dt) {
+  const p = state.gorillas[0];
+  if (!p.jumping) return;
+
+  p.jumpTimer += dt;
+  const t = p.jumpTimer;
+
+  if (t >= p.jumpDuration) {
+    p.x = p.jumpTargetX;
+    p.y = p.jumpTargetY;
+    p.jumping = false;
+    p.jumpRotation = 0;
+
+    for (let i = 0; i < 14; i++) {
+      state.particles.push({
+        x: p.x + (Math.random() - 0.5) * 30,
+        y: p.y,
+        vx: (Math.random() - 0.5) * 180,
+        vy: -Math.random() * 100 - 20,
+        life: 0.4 + Math.random() * 0.4,
+        color: 'rgba(210, 200, 180, 0.9)',
+        r: 1.5 + Math.random() * 2.5
+      });
+    }
+
+    state.gameState = 'aiming';
+    updateUI();
+    updateTrajectoryPreview();
+    return;
+  }
+
+  p.x = p.jumpStartX + p.jumpVx * t;
+  p.y = p.jumpStartY + p.jumpVy * t + 0.5 * PLAYER_JUMP_GRAVITY * t * t;
+  p.jumpRotation = (t / p.jumpDuration) * Math.PI * 2;
+
+  if (Math.random() < 0.7) {
+    state.particles.push({
+      x: p.x + (Math.random() - 0.5) * 20,
+      y: p.y - 50 + (Math.random() - 0.5) * 20,
+      vx: (Math.random() - 0.5) * 50,
+      vy: -20 + (Math.random() - 0.5) * 30,
+      life: 0.4 + Math.random() * 0.3,
+      color: Math.random() > 0.5 ? '#ffe066' : '#ffaa33',
+      r: 1.5 + Math.random() * 2,
+      noGravity: true
+    });
   }
 }
 
@@ -533,14 +639,12 @@ function aiCalculateShot() {
   };
 }
 
-// ============ IA CHEAT: tiro perfetto garantito ============
 function aiCheatShot() {
   const cpu = state.gorillas[1];
   const target = state.gorillas[0];
   const hand = getHandPos(cpu);
   const dir = -1;
 
-  // Coarse scan: passo 2° / 2 di potenza
   for (let angle = 10; angle <= 85; angle += 2) {
     for (let power = 20; power <= 100; power += 2) {
       const r = simulateShot(hand.x, hand.y, angle, power, dir);
@@ -549,8 +653,6 @@ function aiCheatShot() {
       }
     }
   }
-
-  // Fine scan: passo 1° / 1 di potenza (fallback)
   for (let angle = 10; angle <= 85; angle += 1) {
     for (let power = 20; power <= 100; power += 1) {
       const r = simulateShot(hand.x, hand.y, angle, power, dir);
@@ -559,9 +661,6 @@ function aiCheatShot() {
       }
     }
   }
-
-  // Fallback finale: calcolo fisico diretto ignorando i palazzi
-  // (può succedere solo se la mappa è completamente chiusa)
   const t = 1.2;
   const vx = (target.x - hand.x - 0.5 * state.wind * t * t) / t;
   const vy = (target.y - 40 - hand.y - 0.5 * GRAVITY * t * t) / t;
@@ -586,7 +685,6 @@ function findRepositionTarget(buildings) {
     candidates.push({ b, dist });
   }
   if (candidates.length === 0) return null;
-  // Preferisci palazzi alti e lontani (salto scenografico)
   candidates.sort((a, b) => {
     const sa = a.b.h + a.dist * 0.25;
     const sb = b.b.h + b.dist * 0.25;
@@ -603,7 +701,7 @@ function findRepositionTarget(buildings) {
   return pool[0].b;
 }
 
-function startCpuJump(targetB) {
+function startCpuJump(targetB, firstTurn) {
   const cpu = state.gorillas[1];
   const targetX = targetB.x + targetB.w / 2;
   const targetY = GROUND_Y - targetB.h;
@@ -614,43 +712,59 @@ function startCpuJump(targetB) {
     startX: cpu.x, startY: cpu.y,
     targetX, targetY,
     vx, vy, g: G, t: 0, duration: T,
-    trailTimer: 0
+    trailTimer: 0,
+    firstTurn: firstTurn
   };
   cpu.repositioning = true;
   cpu.repositionRotation = 0;
 }
 
 // ============ TURNI ============
-function nextTurn() {
-  if (state.gameState === 'roundOver' || state.gameState === 'gameOver') return;
-  state.turn = 1 - state.turn;
+function scheduleAiTurn() {
+  state.pendingAction = {
+    timer: 0.9,
+    action: () => {
+      if (state.gameState !== 'aiming' || state.turn !== 1) return;
+      const cheats = Math.random() < 0.15;
+      if (cheats) {
+        state.cheatMessage = {
+          text: 'cheating 7 times :-D',
+          timer: 2.8,
+          maxTime: 2.8
+        };
+        const shot = aiCheatShot();
+        fireProjectile(shot.angle, shot.power, state.gorillas[1]);
+      } else {
+        const shot = aiCalculateShot();
+        fireProjectile(shot.angle, shot.power, state.gorillas[1]);
+      }
+    }
+  };
+}
+
+function beginPlayerOrAiTurn() {
   state.gameState = 'aiming';
   updateUI();
   updateTrajectoryPreview();
 
-  if (state.mode === 'ai' && state.turn === 1) {
-    state.pendingAction = {
-      timer: 0.9,
-      action: () => {
-        if (state.gameState !== 'aiming' || state.turn !== 1) return;
-
-        // 15% chance: la IA bara e colpisce sicuro
-        const cheats = Math.random() < 0.15;
-        if (cheats) {
-          state.cheatMessage = {
-            text: 'cheating 7 times :-D',
-            timer: 2.8,
-            maxTime: 2.8
-          };
-          const shot = aiCheatShot();
-          fireProjectile(shot.angle, shot.power, state.gorillas[1]);
-        } else {
-          const shot = aiCalculateShot();
-          fireProjectile(shot.angle, shot.power, state.gorillas[1]);
-        }
-      }
-    };
+  // Salto random del giocatore (una volta per round)
+  if (state.turn === 0) {
+    const player = state.gorillas[0];
+    if (player.jumpAvailable && !player.jumping && Math.random() < PLAYER_JUMP_CHANCE) {
+      triggerPlayerJump();
+      if (player.jumping) return;
+    }
   }
+
+  if (state.mode === 'ai' && state.turn === 1) {
+    scheduleAiTurn();
+  }
+}
+
+function nextTurn() {
+  if (state.gameState === 'roundOver' || state.gameState === 'gameOver') return;
+  state.turn = 1 - state.turn;
+  beginPlayerOrAiTurn();
 }
 
 function onGorillaHit(index) {
@@ -662,6 +776,7 @@ function onGorillaHit(index) {
   loser.falling = false;
   loser.settling = false;
   loser.repositioning = false;
+  loser.jumping = false;
   winner.celebrating = true;
   winner.starTimer = 0;
   state.scores[1 - index]++;
@@ -694,6 +809,7 @@ function onGorillaHit(index) {
             state.cheatTrajectory = false;
             state.screen = 'intro';
             state.cheatMessage = null;
+            state.jumpMessage = null;
             document.getElementById('introOverlay').classList.remove('hidden');
             updateUI();
           }
@@ -722,6 +838,10 @@ function newRound() {
       falling: false, settling: false,
       fallVx: 0, fallVy: 0, fallRotation: 0, fallRotationSpeed: 0,
       settleStartRotation: 0, settleTimer: 0,
+      jumpAvailable: true, jumping: false,
+      jumpVx: 0, jumpVy: 0, jumpRotation: 0, jumpTimer: 0,
+      jumpStartX: 0, jumpStartY: 0, jumpTargetX: 0, jumpTargetY: 0,
+      jumpDuration: PLAYER_JUMP_DURATION,
       color: { body: '#4a3a2a', dark: '#2b211a', face: '#d4b088', accent: '#ffcc00' }
     },
     {
@@ -732,6 +852,10 @@ function newRound() {
       falling: false, settling: false,
       fallVx: 0, fallVy: 0, fallRotation: 0, fallRotationSpeed: 0,
       settleStartRotation: 0, settleTimer: 0,
+      jumpAvailable: true, jumping: false,
+      jumpVx: 0, jumpVy: 0, jumpRotation: 0, jumpTimer: 0,
+      jumpStartX: 0, jumpStartY: 0, jumpTargetX: 0, jumpTargetY: 0,
+      jumpDuration: PLAYER_JUMP_DURATION,
       color: { body: '#4a4442', dark: '#2a2625', face: '#c8b4a4', accent: '#ff5566' }
     }
   ];
@@ -743,33 +867,34 @@ function newRound() {
   state.pendingAction = null;
   state.repositionAnim = null;
   state.cheatMessage = null;
+  state.jumpMessage = null;
 
-  // Riposizionamento CPU: SEMPRE 50% ad inizio round (solo modalità IA)
+  // Alterna chi inizia il round
+  const thisRoundFirst = state.firstTurn;
+  state.firstTurn = 1 - state.firstTurn;
+  state.turn = thisRoundFirst;
+
+  // Riposizionamento CPU (50% ad inizio round, solo modalità IA)
   let repositioning = false;
   if (state.mode === 'ai' && Math.random() < 0.5) {
     const targetB = findRepositionTarget(state.buildings);
     if (targetB) {
       state.gameState = 'repositioning';
-      // Delay: lascia atterrare la UI dopo il fade dell'overlay,
-      // così il salto è ben visibile al giocatore
       state.pendingAction = {
         timer: 0.55,
-        action: () => {
-          startCpuJump(targetB);
-        }
+        action: () => startCpuJump(targetB, thisRoundFirst)
       };
       repositioning = true;
     }
   }
 
-  state.turn = 0;
-  if (!repositioning) {
-    state.gameState = 'aiming';
-  }
-
   redrawBuildings();
   updateUI();
   updateTrajectoryPreview();
+
+  if (!repositioning) {
+    beginPlayerOrAiTurn();
+  }
 }
 
 // ============ START GAME ============
@@ -815,6 +940,8 @@ function updateUI() {
     statusEl.textContent = state.gorillas[0].alive ? '🎉 Round a P1' : `💀 Round a ${state.mode === 'ai' ? 'CPU' : 'P2'}`;
   } else if (state.gameState === 'repositioning') {
     statusEl.textContent = '🤖 CPU si riposiziona...';
+  } else if (state.gameState === 'playerJumping') {
+    statusEl.textContent = '🐒 Salto random in corso...';
   } else if (state.mode === 'ai') {
     statusEl.textContent = state.turn === 0 ? 'Il tuo turno' : '🤖 CPU sta pensando...';
   } else {
@@ -893,7 +1020,6 @@ fireBtn.addEventListener('click', () => {
 });
 
 // ============ CHEAT SEGRETO: 7 click sulla luna (una volta sola) ============
-// Uso pointerdown per massima reattività (funziona anche con drag leggero)
 canvas.addEventListener('pointerdown', (e) => {
   if (!state || state.screen !== 'game') return;
   if (state.cheatUsed) return;
@@ -906,14 +1032,11 @@ canvas.addEventListener('pointerdown', (e) => {
 
   const dx = cx - MOON_X;
   const dy = cy - MOON_Y;
-  // Hit area generosa (55px) per non richiedere precisione millimetrica
   if (dx * dx + dy * dy <= 55 * 55) {
     const now = performance.now();
-    // Finestra allargata a 4 secondi
     moonClicks = moonClicks.filter(t => now - t < 4000);
     moonClicks.push(now);
 
-    // Feedback visivo discreto: piccola scintilla sulla luna ad ogni click
     state.particles.push({
       x: MOON_X + (Math.random() - 0.5) * 30,
       y: MOON_Y + (Math.random() - 0.5) * 30,
@@ -963,17 +1086,14 @@ function update(dt) {
         });
       }
       state.repositionAnim = null;
-      state.gameState = 'aiming';
-      state.turn = 0;
-      updateUI();
-      updateTrajectoryPreview();
+      state.turn = anim.firstTurn;
+      beginPlayerOrAiTurn();
     } else {
       const t = anim.t;
       cpu.x = anim.startX + anim.vx * t;
       cpu.y = anim.startY + anim.vy * t + 0.5 * anim.g * t * t;
       cpu.repositionRotation = (t / anim.duration) * Math.PI * 2;
 
-      // Scia di polvere durante il volo
       anim.trailTimer += dt;
       if (anim.trailTimer > 0.045) {
         anim.trailTimer = 0;
@@ -991,6 +1111,9 @@ function update(dt) {
     }
   }
 
+  // Salto random giocatore
+  updatePlayerJump(dt);
+
   if (state.projectile) updateProjectile(dt);
 
   if (state.explosion) {
@@ -999,10 +1122,13 @@ function update(dt) {
     if (state.explosion.alpha <= 0) state.explosion = null;
   }
 
-  // Messaggio cheat IA
   if (state.cheatMessage) {
     state.cheatMessage.timer -= dt;
     if (state.cheatMessage.timer <= 0) state.cheatMessage = null;
+  }
+  if (state.jumpMessage) {
+    state.jumpMessage.timer -= dt;
+    if (state.jumpMessage.timer <= 0) state.jumpMessage = null;
   }
 
   for (let i = state.particles.length - 1; i >= 0; i--) {
@@ -1053,30 +1179,50 @@ function update(dt) {
 
 // ============ RENDER ============
 function drawBackground() {
+  // Gradiente cielo più ricco (5 stop)
   const sky = ctx.createLinearGradient(0, 0, 0, HEIGHT);
-  sky.addColorStop(0, '#050814');
-  sky.addColorStop(0.5, '#101a3a');
-  sky.addColorStop(1, '#2a1a3e');
+  sky.addColorStop(0, '#03060f');
+  sky.addColorStop(0.3, '#0a1428');
+  sky.addColorStop(0.55, '#1a2444');
+  sky.addColorStop(0.8, '#3a2a4a');
+  sky.addColorStop(1, '#4a2a4a');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
+  // Stelle con leggera variazione cromatica
   for (const s of stars) {
     const a = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(s.tw));
-    ctx.fillStyle = `rgba(255, 255, 240, ${a * 0.8})`;
+    ctx.fillStyle = `hsla(${s.hue}, 50%, 90%, ${a * 0.8})`;
     ctx.beginPath();
     ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
     ctx.fill();
   }
 
+  // Alone morbido attorno alla luna (pulsante)
+  const pulse = 0.15 + Math.sin(time * 1.5) * 0.05;
   ctx.save();
-  ctx.shadowColor = 'rgba(255, 240, 200, 0.6)';
-  ctx.shadowBlur = 40;
+  ctx.globalAlpha = pulse;
+  const halo = ctx.createRadialGradient(MOON_X, MOON_Y, MOON_R, MOON_X, MOON_Y, MOON_R * 3.2);
+  halo.addColorStop(0, 'rgba(255, 248, 224, 0.65)');
+  halo.addColorStop(1, 'rgba(255, 248, 224, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(MOON_X, MOON_Y, MOON_R * 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Luna con glow animato
+  const glowIntensity = 40 + Math.sin(time * 1.5) * 15;
+  ctx.save();
+  ctx.shadowColor = 'rgba(255, 240, 200, 0.7)';
+  ctx.shadowBlur = glowIntensity;
   ctx.fillStyle = '#fff8e0';
   ctx.beginPath();
   ctx.arc(MOON_X, MOON_Y, MOON_R, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
+  // Crateri
   ctx.fillStyle = 'rgba(200, 190, 170, 0.4)';
   ctx.beginPath(); ctx.arc(MOON_X - 10, MOON_Y - 8, 6, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.arc(MOON_X + 10, MOON_Y + 10, 4, 0, Math.PI * 2); ctx.fill();
@@ -1113,7 +1259,6 @@ function drawCheatMessage() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Sfondo scuro semitrasparente a pillola
   const text = msg.text;
   ctx.font = 'bold 20px "Press Start 2P", "Courier New", monospace';
   const tw = ctx.measureText(text).width;
@@ -1122,17 +1267,45 @@ function drawCheatMessage() {
   ctx.beginPath();
   ctx.roundRect(WIDTH / 2 - tw / 2 - pad, HEIGHT / 2 - 52, tw + pad * 2, 44, 22);
   ctx.fill();
-
-  // Bordo
   ctx.strokeStyle = 'rgba(255, 85, 102, 0.85)';
   ctx.lineWidth = 2;
   ctx.stroke();
-
-  // Testo
   ctx.fillStyle = '#ff6b88';
   ctx.shadowColor = 'rgba(255, 68, 102, 1)';
   ctx.shadowBlur = 20;
   ctx.fillText(text, WIDTH / 2, HEIGHT / 2 - 30);
+
+  ctx.restore();
+}
+
+function drawJumpMessage() {
+  if (!state.jumpMessage) return;
+  const msg = state.jumpMessage;
+  const elapsed = msg.maxTime - msg.timer;
+  const fadeIn = Math.min(elapsed * 5, 1);
+  const fadeOut = Math.min(msg.timer * 1.5, 1);
+  const alpha = Math.min(fadeIn, fadeOut);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const text = msg.text;
+  ctx.font = 'bold 18px "Press Start 2P", "Courier New", monospace';
+  const tw = ctx.measureText(text).width;
+  const pad = 20;
+  ctx.fillStyle = 'rgba(10, 5, 15, 0.82)';
+  ctx.beginPath();
+  ctx.roundRect(WIDTH / 2 - tw / 2 - pad, HEIGHT / 2 - 140, tw + pad * 2, 40, 20);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 204, 0, 0.9)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffcc00';
+  ctx.shadowColor = 'rgba(255, 200, 0, 1)';
+  ctx.shadowBlur = 20;
+  ctx.fillText(text, WIDTH / 2, HEIGHT / 2 - 120);
 
   ctx.restore();
 }
@@ -1150,6 +1323,11 @@ function drawGorilla(g) {
   if (g.repositioning) {
     ctx.translate(0, -40);
     ctx.rotate(g.repositionRotation);
+    ctx.translate(0, 40);
+  }
+  if (g.jumping) {
+    ctx.translate(0, -40);
+    ctx.rotate(g.jumpRotation);
     ctx.translate(0, 40);
   }
   if ((g.falling || g.settling) && !g.dying) {
@@ -1425,6 +1603,7 @@ function render() {
   drawParticles();
   drawExplosion();
   drawCheatMessage();
+  drawJumpMessage();
 }
 
 // ============ LOOP ============
@@ -1446,12 +1625,13 @@ function loop(now) {
 // ============ INIT ============
 function init() {
   stars = [];
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 140; i++) {
     stars.push({
       x: Math.random() * WIDTH,
       y: Math.random() * HEIGHT * 0.55,
       r: Math.random() * 1.4 + 0.2,
-      tw: Math.random() * Math.PI * 2
+      tw: Math.random() * Math.PI * 2,
+      hue: Math.random() < 0.7 ? 220 : 45
     });
   }
 
@@ -1474,7 +1654,9 @@ function init() {
     repositionAnim: null,
     cheatUsed: false,
     cheatTrajectory: false,
-    cheatMessage: null
+    cheatMessage: null,
+    jumpMessage: null,
+    firstTurn: 0
   };
 
   angleEl.value = state.aimingAngle;
